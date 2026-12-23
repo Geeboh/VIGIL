@@ -1,0 +1,54 @@
+{
+  "name": "Qualify the checkpoint reader",
+  "reserveSec": 90,
+  "reserveTokens": 1000,
+  "maxWorkers": 4,
+  "tasks": [
+    {
+      "id": "recovery",
+      "title": "Qualify interrupted and clean recovery",
+      "role": "reader",
+      "priority": 5,
+      "dependsOn": [],
+      "seconds": 900,
+      "tokens": 7400,
+      "verify": "Both recovery reports are present.",
+      "parts": [
+        {
+          "id": "roundtrip",
+          "title": "Check a clean save and restore in an isolated fixture",
+          "seconds": 240,
+          "tokens": 2400,
+          "verify": "The restored revision and payload match the original."
+        },
+        {
+          "id": "interrupt",
+          "title": "Check an interrupted save in an isolated fixture",
+          "seconds": 660,
+          "tokens": 5000,
+          "verify": "The previous durable revision remains readable after interruption."
+        }
+      ]
+    },
+    {
+      "id": "audit",
+      "title": "Review the recovery instructions",
+      "role": "reader",
+      "priority": 4,
+      "dependsOn": [],
+      "seconds": 120,
+      "tokens": 1400,
+      "verify": "Record where operators can see incomplete work and how to resume."
+    },
+    {
+      "id": "notes",
+      "title": "Update the recovery guide with verified steps",
+      "role": "writer",
+      "priority": 3,
+      "dependsOn": ["audit", "recovery"],
+      "seconds": 120,
+      "tokens": 1600,
+      "verify": "A reviewer can follow the guide and reproduce both recovery outcomes."
+    }
+  ]
+}
