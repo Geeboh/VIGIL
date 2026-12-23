@@ -66,19 +66,38 @@ export function requireOwner(data, owner, nonce) {
 
 // Spawn permits bound direct children for the whole batch. The event does not
 // prove a particular child is performing a particular task or has finished it.
+export function dispatchInputs(data, now, metrics) {
+  return {
+    paused: data.window.paused, review: data.review, pending: data.pending.length,
+    permits: data.batchSize - data.dispatches, running: metrics.running,
+    maxWorkers: data.plan.maxWorkers, known: metrics.known !== false,
+    timeBudget: timeLeft(data, now) - data.plan.reserveSec,
+    requiredSec: Math.max(0, ...data.pending.map(t => t.estimatedSec)),
+    tokenBudget: metrics.free - data.plan.reserveTokens,
+    requiredTokens: data.pending.reduce((sum, t) => sum + t.tokens, 0),
+  };
+}
+
+const holds = {
+  paused: "Paused.", review: "Resolve interrupted work with record or defer.",
+  empty: "No open batch. Check /vigil status.", permits: "No more direct child permits for this batch.",
+  unknown: "Missing OMP telemetry.", capacity: "No free worker slots.",
+  time: "Insufficient time after handoff reserve.", context: "Insufficient context after reserve.",
+};
+export function dispatchReason(i) {
+  if (i.paused) return "paused";
+  if (i.review) return "review";
+  if (!i.pending) return "empty";
+  if (i.permits <= 0) return "permits";
+  if (!i.known) return "unknown";
+  if (i.running >= i.maxWorkers) return "capacity";
+  if (i.timeBudget < i.requiredSec) return "time";
+  if (i.tokenBudget < i.requiredTokens) return "context";
+  return "admit";
+}
+
 export function dispatchHold(data, now, metrics) {
-  if (data.window.paused) return "Paused.";
-  if (data.review) return "Resolve interrupted work with record or defer.";
-  if (!data.pending.length) return "No open batch. Check /vigil status.";
-  if (data.dispatches >= data.batchSize) return "No more direct child permits for this batch.";
-  if (metrics.running >= data.plan.maxWorkers) return "No free worker slots.";
-  if (timeLeft(data, now) - data.plan.reserveSec < Math.max(...data.pending.map(t => t.estimatedSec))) {
-    return "Insufficient time after handoff reserve.";
-  }
-  if (metrics.free - data.plan.reserveTokens < data.pending.reduce((sum, t) => sum + t.tokens, 0)) {
-    return "Insufficient context after reserve.";
-  }
-  return "";
+  return holds[dispatchReason(dispatchInputs(data, now, metrics))] ?? "";
 }
 
 export function apply(data, op, now, metrics) {

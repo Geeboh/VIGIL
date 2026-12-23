@@ -4,11 +4,19 @@
   "description": "Deadline-aware checkpoint supervision for Oh My Pi",
   "type": "module",
   "private": true,
-  "omp": { "extensions": ["./src/index.js"] },
+  "omp": {
+    "extensions": [
+      "./src/index.js"
+    ]
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "demo": "node src/preview.js examples/plan.json 480 5200",
-    "preview": "node src/preview.js"
+    "preview": "node src/preview.js",
+    "replay": "node scripts/replay.js",
+    "benchmark": "node scripts/benchmark.js"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }

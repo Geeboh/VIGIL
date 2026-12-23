@@ -72,3 +72,63 @@ VIGIL_OMP_ROOT="$sdk_dir" bun --no-install --no-env-file scripts/omp-smoke.js
 The test uses the SDK loader, extension runner, in-memory session, slash command and event dispatch. It supplies synthetic UI, context and job data. A live provider, real worker cancellation, process resumption, actual power loss and production workloads remain outside this test.
 
 Host references at the API revision used for development include [extensions](https://github.com/can1357/oh-my-pi/blob/d9e4c21738b0da0a2dde24d51698c006df991577/docs/extensions.md), [extension loading](https://github.com/can1357/oh-my-pi/blob/d9e4c21738b0da0a2dde24d51698c006df991577/docs/extension-loading.md) and [task dispatch](https://github.com/can1357/oh-my-pi/blob/d9e4c21738b0da0a2dde24d51698c006df991577/packages/coding-agent/src/task/structured-subagent.ts).
+
+## M1 measurement (experimental; provider qualification pending)
+
+After arming a programme, use `/vigil trace start` to open a private, per-window
+JSONL trace; use `/vigil trace stop` before pausing. Shutdown and pause also
+attempt to finalize it. The command displays its private path. Replay locally:
+
+```sh
+npm run replay -- /absolute/private/trace.jsonl
+npm run benchmark
+```
+
+Trace files live in a sibling `<programme-key>.traces` directory outside the
+checkout, with owner-only permissions. Each row has a sequence and previous
+hash. A torn or altered row fails replay; a clean prefix without an end record
+does not prove orderly completion. The chain is not externally anchored and
+cannot detect deletion of an entire suffix. The recorder stops at 10,000 rows
+or 8 MiB, or on I/O failure; it does not retry or change scheduling authority.
+Delete or retain traces deliberately under your own data retention policy.
+
+Only explicit trace sessions record data. The recorder uses the actual
+dispatch inputs (counts, remaining budget, reserve-adjusted estimates), a
+fixed decision code, the actual extension hook disposition, and snapshot
+observations. Job IDs, agent IDs and parent model/provider IDs are HMACed
+with a fresh, nonpersisted key per trace. No prompt, plan title, path, shell
+command, job label, raw output, credential or transcript is stored. The
+main model/effort is observed, not the eventual worker model/effort; cohort
+identities cannot be joined across traces. Samples use the existing 15-second
+status timer, agent-end events and commands; no extra context breakdown is
+requested by timer samples. Unknown context is represented as null.
+Snapshots are bounded to 128 running and 128 recent rows while retaining
+total counts and a truncation flag.
+
+Replay separates predicate agreement from actual gate agreement. A permit
+can still be blocked by a failed store commit or another host extension.
+Job candidates sharing a spawn identity are not one-to-one attempt
+correlations; the summary exposes up to four IDs and their total count.
+Host startTime is registration time, potentially before admission; it does
+not prove actual worker execution. Recent snapshots may be incomplete;
+observed drain requires a nonzero-to-zero transition without a missing
+snapshot. The deadline is VIGIL's local window, not a host hard-stop
+guarantee. Missing data, an interrupted trace or an unmatched job are not
+success. False holds are counterfactual and remain unmeasured without
+controlled comparable executions.
+
+The pinned SDK exercises real extension loading, command dispatch, job
+snapshot access and hook dispatch with synthetic job data. For live
+qualification, use a fresh disposable checkout and the supported OMP version
+with an explicitly selected provider/model/effort. Run a read-only one-worker
+fixture first, then a four-worker fixture without exceeding the ceiling.
+Capture short/long windows, context changes, slow inference, overlapping
+workers, pre-registration and controlled interruption. Compare independent
+actual start, settlement, verified output and drain observations to the trace;
+record missing observations and counterfactual hold experiments separately.
+No release, consumer changes or unattended restart is authorised here.
+
+Benchmark measurements are local synthetic projections, hash/JSON/fsync
+cost and replay, not full runtime or provider overhead. Synchronous fsync
+can pause the event loop and change timing, especially on slow disks;
+measure actual overhead on the target host before wider use.

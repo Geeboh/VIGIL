@@ -10,6 +10,18 @@ VIGIL is a standalone Oh My Pi extension. Its goal is verified progress that sur
 - The current ceiling is four workers. Keep one planned source writer and independent readers. Any increase needs separate capacity, ownership, recovery and overhead evidence.
 - Use the selected provider, model and reasoning level. Never silently change these to improve a benchmark.
 
+## Standing autonomous merge authority
+
+Owner-approved 2026-12-24 (same scope as TADA). Routine scoped implementation,
+testing, independent review, exact-head squash merging and post-merge
+verification may proceed without repeated approval only when all applicable
+gates pass, there are no unresolved material defects, scope is preserved and
+GitGuard remains enabled. Recheck the reviewed head and current base before
+merging; verify main and its CI afterwards. Stop on uncertainty or failed gates.
+Owner approval remains required for scope expansion, production deployment,
+destructive or irreversible operations, and authority exceptions. Release and
+consumer migration remain separate and require their own authority.
+
 ## Before handoff
 
 Run `npm test` and `npm run demo`. For OMP changes, also run the SDK smoke in [the operations guide](docs/OPERATIONS.md). Report missing coverage. Compare test counts with the expected cases. Do not present an empty or skipped run as success.
