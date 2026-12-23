@@ -1,0 +1,9 @@
+node_modules/
+.codegraph/
+.env
+.env.*
+coverage/
+*.log
+*.bundle
+*.tgz
+.DS_Store

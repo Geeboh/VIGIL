@@ -1,0 +1,14 @@
+{
+  "name": "omp-vigil",
+  "version": "0.1.0-dev.1",
+  "description": "Deadline-aware checkpoint supervision for Oh My Pi",
+  "type": "module",
+  "private": true,
+  "omp": { "extensions": ["./src/index.js"] },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "demo": "node src/preview.js examples/plan.json 480 5200",
+    "preview": "node src/preview.js"
+  },
+  "engines": { "node": ">=22" }
+}
