@@ -210,3 +210,81 @@ test("a timed-out context estimate cannot consume a permit after the hook return
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state().revision, 1);
 });
+
+test("opt-in trace records projected native job lifecycle and deterministic holds without affecting permits", async t => {
+  const f = fixture(t);
+  f.ctx.model = { provider: "private-provider", id: "private-model", apiKey: "never-write-key" };
+  f.ctx.getAsyncJobSnapshot = () => ({ running: f.env.running, recent: f.env.recent ?? [] });
+  await f.run("trace start", "error");
+  await f.run("start 480 " + plan);
+  const path = (await f.run("trace start")).replace("Trace active: ", "");
+  const job = { id: "private-job", agentId: "private-worker", type: "task", status: "running",
+    startTime: f.env.time, label: "private prompt", command: "private command" };
+  f.env.running = [job];
+  const spawn = () => f.hooks.before_subagent_spawn({ spawnKey: job.agentId, invocationKind: "task" }, f.ctx);
+  f.env.free = 1;
+  assert.equal((await spawn()).block, true);
+  f.env.free = 5200;
+  assert.equal(await spawn(), undefined);
+  f.env.time += 24000;
+  f.env.running = [];
+  f.env.recent = [{ ...job, status: "completed", endTime: f.env.time, output: "private result" }];
+  f.hooks.agent_end({ messages: ["private transcript"] }, f.ctx);
+  await f.run("trace stop");
+  const raw = fs.readFileSync(path, "utf8");
+  assert.doesNotMatch(raw, /private-|private prompt|private command|private result|private transcript|never-write-key/);
+  const { readTrace, replay } = await import("../src/telemetry.js");
+  const events = readTrace(path);
+  const result = replay(events);
+  assert.deepEqual(result, replay(events));
+  assert.deepEqual(result.decisions.map(d => [d.predicted, d.actual, d.match]), [
+    ["context", "blocked", true], ["admit", "allowed", true],
+  ]);
+  assert.equal(result.jobs.find(j => j.id === result.decisions[1].candidateJobs[0]).status, "completed");
+  assert.equal(result.drainAt, f.env.time);
+  assert.equal(result.falseHolds, null);
+  assert.equal(result.cleanEnd, true);
+  assert.equal(f.state().data.dispatches, 1);
+});
+
+test("trace reports missing telemetry, four overlapping jobs and shutdown without inferring completion", async t => {
+  const f = fixture(t);
+  f.ctx.getAsyncJobSnapshot = () => ({ running: f.env.running, recent: [] });
+  await f.run("start 900 " + plan);
+  const path = (await f.run("trace start")).replace("Trace active: ", "");
+  f.env.running = Array.from({length: 4}, (_, i) => ({
+    id: "job" + i, type: "task", agentId: "worker" + i, status: "running", startTime: f.env.time,
+  }));
+  f.env.time += 1000;
+  assert.equal((await f.spawn()).block, true);
+  f.ctx.getAsyncJobSnapshot = () => null;
+  assert.equal((await f.spawn()).block, true);
+  f.hooks.session_shutdown({}, f.ctx);
+  const { readTrace, replay } = await import("../src/telemetry.js");
+  const r = replay(readTrace(path));
+  assert.equal(r.peakRunning, 4);
+  assert.equal(r.missing, 2);
+  assert.equal(r.drainAt, null);
+  assert.equal(r.interrupted, true);
+  assert.deepEqual(r.decisions.map(d => d.predicted), ["capacity", "unknown"]);
+});
+
+test("in-flight decisions never spill into a replacement trace", async t => {
+  const f = fixture(t);
+  f.ctx.getAsyncJobSnapshot = () => ({running: [], recent: []});
+  await f.run("start 480 " + plan);
+  const oldPath = (await f.run("trace start")).replace("Trace active: ", "");
+  let release;
+  f.ctx.getContextBreakdown = () => new Promise(resolve => { release = resolve; });
+  const pending = f.spawn();
+  f.ctx.getContextBreakdown = async () => ({freeTokens: 5200});
+  await f.run("trace stop");
+  const newPath = (await f.run("trace start")).replace("Trace active: ", "");
+  release({freeTokens: 5200});
+  await pending;
+  await f.run("trace stop");
+  const { readTrace, replay } = await import("../src/telemetry.js");
+  assert.equal(replay(readTrace(oldPath)).inFlightAtEnd, 1);
+  assert.equal(replay(readTrace(oldPath)).cleanEnd, false);
+  assert.equal(replay(readTrace(newPath)).decisions.length, 0);
+});

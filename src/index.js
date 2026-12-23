@@ -1,6 +1,8 @@
 import { readPlan, fingerprint, digest } from "./files.js";
 import { openStore } from "./store.js";
-import { programme, forecast, requireOwner, openWindow, apply, dispatchHold, timeLeft } from "./supervisor.js";
+import { programme, forecast, requireOwner, openWindow, apply, dispatchHold, timeLeft, dispatchInputs, dispatchReason } from "./supervisor.js";
+
+import { createTrace } from "./telemetry.js";
 
 const HELP = [
   "VIGIL · checkpoint supervisor",
@@ -9,6 +11,7 @@ const HELP = [
   "/vigil record ID SPENT_SECONDS FILE   · attest a checked result",
   "/vigil defer ID REASON_CODE   · leave work incomplete",
   "/vigil next   · admit the next batch after review",
+  "/vigil trace start|stop   · opt-in private M1 observation",
   "/vigil pause   · disarm this window after jobs drain",
   "/vigil resume SECONDS   · take over a paused or expired window",
   "Use trusted plans only. Time is a local upper bound. No workers start automatically.",
@@ -17,6 +20,7 @@ const HELP = [
 function parse(args) {
   const s = args.trim() || "status";
   let m;
+  if ((m = /^trace +(start|stop)$/.exec(s))) return { type: "trace-" + m[1] };
   if (/^(status|help|next|pause)$/.test(s)) return { type: s };
   if ((m = /^start +(\d+) +(.+)$/.exec(s))) return { type: "start", seconds: +m[1], path: m[2] };
   if ((m = /^resume +(\d+)$/.exec(s))) return { type: "resume", seconds: +m[1] };
@@ -33,7 +37,7 @@ function identity(ctx) {
 
 // Missing telemetry closes admission. Status and evidence recording still work.
 async function metricsFor(ctx, op) {
-  let free = 0, running = 4, known = true;
+  let free = 0, running = 4, known = true, snapshot = null;
   let timeout;
   try {
     // Bound just this read. A late estimate must never resume a stale mutation.
@@ -45,7 +49,8 @@ async function metricsFor(ctx, op) {
     else free = stats.freeTokens;
   } catch { known = false; } finally { clearTimeout(timeout); }
   try {
-    const jobs = ctx.getAsyncJobSnapshot?.()?.running;
+    snapshot = ctx.getAsyncJobSnapshot?.();
+    const jobs = snapshot?.running;
     if (Array.isArray(jobs)) {
       running = jobs.length;
       // OMP may register this task before calling the dispatch hook. Count
@@ -56,7 +61,7 @@ async function metricsFor(ctx, op) {
     }
     else known = false;
   } catch { known = false; }
-  return { free, running, known };
+  return { free, running, known, snapshot };
 }
 
 function label(data, now) {
@@ -95,8 +100,33 @@ function clean(error) {
 // second session merely because it opened in the same repository.
 export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, clock = Date.now } = {}) {
   const active = new Map();
-  function disarm(ctx, owner) {
+  const snapshot = ctx => { try { return ctx.getAsyncJobSnapshot?.(); } catch { return null; } };
+  function observe(watch, kind, ctx, fields = {}, raw = snapshot(ctx)) {
+    const trace = watch?.trace;
+    if (!trace) return false;
+    try {
+      let effort;
+      try { effort = pi.getThinkingLevel?.(); } catch { /* unknown */ }
+      trace.append({ kind, at: clock(), ...(typeof fields === "function" ? fields(trace.project) : fields),
+        mainModel: trace.project.model(ctx, effort), jobs: trace.project.snapshot(raw) });
+      return true;
+    } catch {
+      try { trace.close(); } catch {}
+      watch.trace = undefined;
+      try { ctx.ui.notify("VIGIL trace stopped: recording failed or reached its limit.", "warning"); } catch {}
+    }
+  }
+  function finishTrace(watch, ctx, reason) {
+    if (!watch?.trace) return false;
+    const saved = observe(watch, "end", ctx, { reason, inFlight: watch.trace.inFlight ?? 0 });
+    let closed = true;
+    try { watch.trace?.close(); } catch { closed = false; }
+    watch.trace = undefined;
+    return saved && closed;
+  }
+  function disarm(ctx, owner, reason = "disarm") {
     const watch = active.get(owner);
+    finishTrace(watch, ctx, reason);
     if (watch?.timer !== undefined) watch.ctx.clearTimer?.(watch.timer);
     active.delete(owner);
     ctx.ui.setStatus?.("vigil", undefined);
@@ -107,13 +137,16 @@ export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, cl
     const watch = { nonce: data.window.nonce, directory, data, ctx };
     active.set(owner, watch);
     const tick = () => {
-      if (active.get(owner) === watch && identity(ctx) === owner) ctx.ui.setStatus?.("vigil", label(watch.data, clock()));
+      if (active.get(owner) === watch && identity(ctx) === owner) {
+        ctx.ui.setStatus?.("vigil", label(watch.data, clock()));
+        if (watch.trace) observe(watch, "sample", ctx, { contextFree: null });
+      }
     };
     tick();
     if (ctx.setInterval && ctx.clearTimer) watch.timer = ctx.setInterval(tick, 15000);
   }
 
-  async function run(ctx, op) {
+  async function run(ctx, op, decision) {
     const owner = identity(ctx);
     const cwd = ctx.cwd;
     const liveCwd = () => ctx.sessionManager.getCwd?.() ?? ctx.cwd;
@@ -125,6 +158,24 @@ export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, cl
     const watch = active.get(owner);
     const armed = watch && watch.directory === store.directory && watch.nonce === prior?.data.window.nonce;
     const now = clock();
+    if (op.type === "trace-start" || op.type === "trace-stop") {
+      if (!armed) throw new Error("Arm this programme before tracing.");
+      if (op.type === "trace-stop") {
+        if (!watch.trace) throw new Error("No active trace.");
+        const path = watch.trace.file;
+        if (!finishTrace(watch, ctx, "operator")) throw new Error("Trace ended incompletely; inspect the recorded prefix.");
+        return "Trace stopped: " + path;
+      }
+      if (watch.trace) throw new Error("Trace already active.");
+      watch.trace = createTrace(store.directory);
+      observe(watch, "start", ctx, { contextFree: metrics.known ? metrics.free : null,
+        deadlineAt: prior.data.window.until }, metrics.snapshot);
+      if (!watch.trace) throw new Error("Could not start trace.");
+      return "Trace active: " + watch.trace.file;
+    }
+    if (watch?.trace && armed && op.type !== "spawn") observe(watch, "sample", ctx, {
+      contextFree: metrics.known ? metrics.free : null, deadlineAt: prior.data.window.until,
+    }, metrics.snapshot);
     if (op.type === "status") {
       return prior ? report(prior, now, metrics, armed) : "VIGIL · no programme here. Use /vigil help.";
     }
@@ -148,6 +199,12 @@ export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, cl
         ].join("\n");
       }
       if (op.type === "record") op.file = fingerprint(cwd, op.path);
+      if (decision) {
+        decision.inputs = dispatchInputs(data, now, metrics);
+        decision.proposed = dispatchReason(decision.inputs);
+        decision.sampledAt = now;
+        decision.raw = metrics.snapshot;
+      }
       apply(data, op, now, metrics);
     }
     const saved = store.commit(prior?.revision ?? 0, data);
@@ -172,9 +229,28 @@ export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, cl
 
   const watching = ctx => ctx.agent?.kind === "main" && active.size && active.has(identity(ctx));
   pi.on("before_subagent_spawn", async ({ spawnKey, invocationKind }, ctx) => {
+    let watch, trace, decision, actual = "allowed";
     try {
-      if (watching(ctx)) await run(ctx, { type: "spawn", spawnKey, invocationKind });
-    } catch (e) { return { block: true, reason: "VIGIL · " + clean(e) }; }
+      if (watching(ctx)) {
+        watch = active.get(identity(ctx));
+        trace = watch.trace;
+        if (trace) {
+          trace.inFlight = (trace.inFlight ?? 0) + 1;
+          decision = { inputs: null, proposed: null, sampledAt: null, raw: null };
+        }
+        await run(ctx, { type: "spawn", spawnKey, invocationKind }, decision);
+      }
+    } catch (e) {
+      actual = "blocked";
+      return { block: true, reason: "VIGIL · " + clean(e) };
+    } finally {
+      if (trace) trace.inFlight--;
+      if (decision && watch?.trace === trace) observe(watch, "decision", ctx, project => ({
+        worker: project.opaque(spawnKey),
+        invocation: invocationKind === "task" || invocationKind === "eval" ? invocationKind : null,
+        inputs: decision.inputs, proposed: decision.proposed, sampledAt: decision.sampledAt, actual,
+      }), decision.raw);
+    }
   });
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.reason === "revive" || !watching(ctx)) return;
@@ -183,8 +259,14 @@ export function register(pi, { root, namespace = process.env.VIGIL_PROGRAMME, cl
     catch { content = "VIGIL · hold new work. Ask the operator to inspect /vigil status."; }
     return { message: { customType: "omp-vigil/batch", content, display: false } };
   });
+  pi.on("agent_end", (_event, ctx) => {
+    if (watching(ctx)) {
+      const watch = active.get(identity(ctx));
+      if (watch.trace) observe(watch, "sample", ctx, { contextFree: null });
+    }
+  });
   pi.on("session_shutdown", (_event, ctx) => {
-    if (watching(ctx)) disarm(ctx, identity(ctx));
+    if (watching(ctx)) disarm(ctx, identity(ctx), "shutdown");
   });
 }
 

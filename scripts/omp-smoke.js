@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { readTrace, replay } from "../src/telemetry.js"
+
 const root = process.env.VIGIL_OMP_ROOT
 assert(root && isAbsolute(root), 'Set VIGIL_OMP_ROOT to the absolute SDK installation directory.')
 const entry = fileURLToPath(new URL('../src/index.js', import.meta.url))
@@ -42,8 +44,8 @@ try {
   assert.equal(extensions.length, 1)
   const session = SessionManager.inMemory(cwd)
   // Feed deterministic telemetry into OMP's actual ExtensionRunner.
-  const running = []
-  const jobs = { getSnapshot: () => ({ running, recent: [] }), cancel: () => false }
+  const running = [], recent = []
+  const jobs = { getSnapshot: () => ({ running, recent }), cancel: () => false }
   const runner = new ExtensionRunner(extensions, runtime, cwd, session, {}, undefined, undefined, undefined, jobs)
   const notes = []
   const failures = []
@@ -91,6 +93,7 @@ try {
     assert.equal(await advice(), undefined)
     assert.equal(await spawn(), undefined)
     assert.match(await run('start 600 ../plan.json'), /smoke/)
+    const tracePath = (await run('trace start')).replace('Trace active: ', '')
     const guidance = await advice()
     assert.equal(guidance.systemPrompt, undefined)
     assert.match(guidance.messages[0].content, /smoke/)
@@ -101,8 +104,16 @@ try {
     assert.equal((await spawn()).block, true, 'Count the unrelated job')
     running.shift()
     assert.equal(await spawn(), undefined, 'Do not count the task being admitted twice')
-    running.pop()
+    const completed = running.pop()
+    recent.push({ ...completed, status: 'completed', startTime: Date.now() - 20, endTime: Date.now(),
+      label: 'private prompt', output: 'private output' })
     assert.equal((await spawn()).block, true, 'Prevent reuse of a spent permit')
+    await run('trace stop')
+    const result = replay(readTrace(tracePath))
+    assert.deepEqual(result.decisions.map(d => d.predicted), ['capacity', 'capacity', 'admit', 'permits'])
+    assert(result.decisions.every(d => d.match))
+    assert.equal(result.jobs.find(j => j.id === result.decisions[2].candidateJobs[0]).status, 'completed')
+    assert.equal(result.drainAt !== null, true)
     await run('defer smoke incomplete')
     await run('pause')
     assert.equal(await spawn(), undefined, 'Release the guard when paused')
@@ -112,7 +123,7 @@ try {
   }
   assert.deepEqual(failures, [])
   assert.equal(fetches, 0)
-  console.log(`PASS OMP ${VERSION} / Bun ${Bun.version} | /vigil | guidance | spawn gates | pause | no provider`)
+  console.log(`PASS OMP ${VERSION} / Bun ${Bun.version} | /vigil | guidance | spawn gates | trace replay | pause | no provider`)
 } finally {
   process.chdir(here)
   rmSync(home, { recursive: true, force: true })
